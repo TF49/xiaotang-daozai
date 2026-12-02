@@ -2979,7 +2979,7 @@ fn hover_expands_with_overshoot_and_leave_collapses() {
 #[test]
 fn browser_minimal_preserves_preferences_and_restores_the_previous_mode(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.settings.pet=true;h.app.settings.minimal=false;h.browser_at_top=Some(true);
+    h.app.settings.pet=true;h.app.settings.minimal=false;h.app.settings.avoid_maximized=false;h.browser_at_top=Some(true);
     for _ in 0..90 {h.frame(vec![]);}
     assert!(h.hit.height()>20.0,"开关默认关闭时不应自动改变模式");
     h.app.settings.browser_minimal=true;h.app.settings.save();h.app.settings.island_lyrics=true;

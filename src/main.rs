@@ -573,7 +573,7 @@ impl Shell {
                 #[cfg(not(windows))] {false}
             },
             browser_at_top: {
-                #[cfg(windows)] {if self.app.settings.browser_minimal {self.native.as_mut().and_then(|native|native.browser_at_top(&self.app.settings))}else{None}}
+                #[cfg(windows)] {if self.app.settings.auto_avoid() {self.native.as_mut().and_then(|native|native.browser_at_top(&self.app.settings))}else{None}}
                 #[cfg(not(windows))] {None}
             },
             media: self.media.lock().map(|m| m.clone()).unwrap_or_default(),

@@ -43,7 +43,9 @@ impl Picker {
     pub(crate) fn settings(&mut self,ui:&mut egui::Ui,settings:&mut Settings) {
         settings_label(ui,crate::tr!("自动避让", "Auto-avoid apps"));
         settings_card(ui,|ui|{
-            setting_row(ui,crate::tr!("自动避让", "Auto-avoid apps"),crate::tr!("下列应用遮住岛时，岛会收成细线", "Shrink to a thin line when an app listed below covers the island"),&mut settings.browser_minimal);
+            setting_row(ui,crate::tr!("最大化与分屏", "Maximized and snapped windows"),crate::tr!("任意应用最大化、全屏或贴边分屏遮住岛时，岛会收成细线", "Shrink to a thin line when any maximized, full-screen or snapped window covers the island"),&mut settings.avoid_maximized);
+            ui.separator();
+            setting_row(ui,crate::tr!("指定应用", "Listed apps"),crate::tr!("下列应用遮住岛时，岛会收成细线", "Shrink to a thin line when an app listed below covers the island"),&mut settings.browser_minimal);
             ui.add_enabled_ui(settings.browser_minimal,|ui|{
                 ui.separator();
                 setting_row(ui,crate::tr!("常用浏览器", "Popular browsers"),crate::tr!("前台浏览器窗口遮住岛时避让", "Shrink when the active browser window covers the island"),&mut settings.avoid_browsers);

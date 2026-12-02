@@ -479,14 +479,67 @@ fn window_covers_side(window:RECT,island:RECT,dock:crate::model::Dock)->bool {
 pub fn browser_at_top(bounds:RECT,settings:&crate::model::Settings)->Option<bool> {
     unsafe {
         let foreground=GetForegroundWindow();
-        if foreground.0.is_null(){return Some(false);}
         let mut pid=0;
-        GetWindowThreadProcessId(foreground,Some(&mut pid));
+        if !foreground.0.is_null(){GetWindowThreadProcessId(foreground,Some(&mut pid));}
         // 设置、托盘和岛内输入沿用此前的避让状态，避免自身窗口引起反复切换。
-        if pid==GetCurrentProcessId(){return None;}
-        if pid==0{return Some(false);}
-        thread_local! { static LAST_MAIN: std::cell::Cell<Option<(HWND,u32)>> = const { std::cell::Cell::new(None) }; }
-        LAST_MAIN.with(|last| avoidance_for_window(foreground,bounds,pid,settings,last,||process_image_path(pid)))
+        if pid!=0 && pid==GetCurrentProcessId(){return None;}
+        let listed=if pid==0 {Some(false)} else {
+            thread_local! { static LAST_MAIN: std::cell::Cell<Option<(HWND,u32)>> = const { std::cell::Cell::new(None) }; }
+            LAST_MAIN.with(|last| avoidance_for_window(foreground,bounds,pid,settings,last,||process_image_path(pid)))
+        };
+        if listed==Some(true){return listed;}
+        if settings.avoid_maximized && edge_window_under_island(bounds,settings.dock){return Some(true);}
+        listed
+    }
+}
+
+/// 岛下方最靠前的普通窗口是否最大化、全屏或贴着岛所在的屏幕边缘（如左右分屏、四分之一贴靠）。
+/// 按 Z 序从前往后找第一个与岛体重叠的窗口，只看它本身；被它挡住的窗口不参与判断。
+unsafe fn edge_window_under_island(island:RECT,dock:crate::model::Dock)->bool {
+    use windows::Win32::Foundation::{BOOL,LPARAM};
+    use windows::Win32::Graphics::Gdi::{MonitorFromRect,MONITOR_DEFAULTTONULL};
+    let monitor=MonitorFromRect(&island,MONITOR_DEFAULTTONULL);
+    if monitor.is_invalid(){return false;}
+    let mut info=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>() as u32,..Default::default()};
+    if !GetMonitorInfoW(monitor,&mut info).as_bool(){return false;}
+    struct Search { island:RECT, work:RECT, dock:crate::model::Dock, own:u32, found:Option<bool> }
+    unsafe extern "system" fn visit(hwnd:HWND,param:LPARAM)->BOOL {
+        let search=&mut *(param.0 as *mut Search);
+        let Some(rect)=visible_avoidance_rect(hwnd) else {return BOOL(1)};
+        let mut pid=0;GetWindowThreadProcessId(hwnd,Some(&mut pid));
+        let ex=GetWindowLongPtrW(hwnd,GWL_EXSTYLE) as u32;
+        // 跳过岛仔自身、任务栏等置顶浮层、菜单提示等工具窗和点击穿透的透明层。
+        if pid==search.own || ex&WS_EX_TOPMOST.0!=0 || ex&WS_EX_TRANSPARENT.0!=0
+            || ex&WS_EX_TOOLWINDOW.0!=0 && ex&WS_EX_APPWINDOW.0==0 {return BOOL(1);}
+        if !browser_overlaps_island(rect,search.island,search.dock){return BOOL(1);}
+        // 先碰到桌面说明岛下面没有应用窗口。
+        if is_shell_surface(hwnd){search.found=Some(false);return BOOL(0);}
+        let frame=extended_frame(hwnd).unwrap_or(rect);
+        search.found=Some(IsZoomed(hwnd).as_bool() || touches_dock_edge(frame,search.work,search.dock));
+        BOOL(0)
+    }
+    let mut search=Search{island,work:info.rcWork,dock,own:GetCurrentProcessId(),found:None};
+    let _=EnumWindows(Some(visit),LPARAM((&mut search as *mut Search) as isize));
+    search.found.unwrap_or(false)
+}
+
+/// 不含 Win10/11 不可见缩放边框的窗口外框。
+unsafe fn extended_frame(hwnd:HWND)->Option<RECT> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute,DWMWA_EXTENDED_FRAME_BOUNDS};
+    let mut rect=RECT::default();
+    DwmGetWindowAttribute(hwnd,DWMWA_EXTENDED_FRAME_BOUNDS,(&mut rect as *mut RECT).cast(),std::mem::size_of::<RECT>() as u32).ok()?;
+    (rect.right>rect.left && rect.bottom>rect.top).then_some(rect)
+}
+
+/// 窗口外框贴住（或越过）岛所在的工作区边缘：最大化、全屏和各种贴靠布局都满足。
+fn touches_dock_edge(frame:RECT,work:RECT,dock:crate::model::Dock)->bool {
+    use crate::model::Dock;
+    const SLACK:i32=4;
+    match dock {
+        Dock::Bottom=>frame.bottom>=work.bottom-SLACK,
+        Dock::Left=>frame.left<=work.left+SLACK,
+        Dock::Right=>frame.right>=work.right-SLACK,
+        _=>frame.top<=work.top+SLACK,
     }
 }
 
@@ -1054,6 +1107,24 @@ mod tests {
         for browser in [RECT{left:100,top:150,right:1700,bottom:1100},RECT{left:1920,top:0,right:3840,bottom:1200},RECT{left:0,top:0,right:600,bottom:1000},RECT{left:0,top:-1200,right:1920,bottom:0}] {
             assert!(!browser_overlaps_island(browser,island,crate::model::Dock::Top));
         }
+    }
+    #[test]
+    fn maximized_and_snapped_windows_touch_the_island_edge(){
+        use crate::model::Dock;
+        let work=RECT{left:0,top:0,right:1920,bottom:1040};
+        // 最大化、左右分屏、四分之一贴靠都贴住顶部工作区边缘。
+        for frame in [RECT{left:0,top:0,right:1920,bottom:1040},RECT{left:0,top:0,right:960,bottom:1040},
+            RECT{left:960,top:0,right:1920,bottom:1040},RECT{left:960,top:0,right:1920,bottom:520},RECT{left:0,top:-8,right:1920,bottom:1080}] {
+            assert!(touches_dock_edge(frame,work,Dock::Top),"{frame:?} 应触发避让");
+        }
+        // 浮动窗口和下半屏贴靠不碰顶部。
+        for frame in [RECT{left:300,top:120,right:1500,bottom:900},RECT{left:0,top:520,right:1920,bottom:1040}] {
+            assert!(!touches_dock_edge(frame,work,Dock::Top),"{frame:?} 不应触发避让");
+        }
+        let bottom_half=RECT{left:0,top:520,right:1920,bottom:1040};
+        assert!(touches_dock_edge(bottom_half,work,Dock::Bottom));
+        let left_half=RECT{left:0,top:0,right:960,bottom:1040};
+        assert!(touches_dock_edge(left_half,work,Dock::Left) && !touches_dock_edge(left_half,work,Dock::Right));
     }
     #[test]
     fn side_dock_avoidance_checks_the_covered_screen_edge(){
